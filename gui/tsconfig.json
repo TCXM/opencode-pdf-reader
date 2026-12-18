@@ -1,0 +1,5 @@
+{
+  "extends": "../node_modules/@opencode/plugin/gui-experimental/tsconfig.json",
+  "compilerOptions": { "checkJs": true, "skipLibCheck": true, "noImplicitAny": false },
+  "include": ["init.js", "assets.js"]
+}

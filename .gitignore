@@ -1,0 +1,7 @@
+node_modules/
+dist/
+gui/assets.js
+gui/assets-*.js
+gui/pdfium-*.js
+NOTICE
+*.tgz

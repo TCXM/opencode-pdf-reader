@@ -1,0 +1,206 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src 'none'; style-src 'unsafe-inline'; font-src blob: data:; img-src blob: data:; connect-src blob: data:">
+<style>
+  html,body,embedpdf-viewer { margin:0; width:100%; height:100%; overflow:hidden; display:block }
+  /* Reserve room for the toolbar and page during the first native resize. */
+  embedpdf-viewer {
+    min-height:168px; min-width:160px;
+    /* The app accent can be white in a dark theme; the paper stays white. */
+    --epdf-text-selection-handle:color-mix(in srgb,var(--paper-accent) 55%,black);
+    --epdf-text-selection:color-mix(in srgb,var(--epdf-text-selection-handle) 32%,transparent);
+  }
+  /* EmbedPDF's public parts let us style tools without changing document
+     selection, search results or the accent of primary actions. */
+  embedpdf-viewer::part(toolbar-button) { box-shadow:none }
+  embedpdf-viewer::part(toolbar-button):hover { background-color:var(--oc-hover) }
+  embedpdf-viewer::part(toolbar-button-active) {
+    background-color:var(--oc-selected);
+    color:var(--oc-icon);
+  }
+  embedpdf-viewer::part(toolbar-button):active { background-color:var(--oc-pressed) }
+  embedpdf-viewer::part(toolbar-button):focus-visible {
+    outline:2px solid var(--oc-focus);
+    outline-offset:1px;
+  }
+  embedpdf-viewer::part(menu-item) { box-shadow:none }
+  embedpdf-viewer::part(menu-item):hover { background-color:var(--oc-hover) }
+  embedpdf-viewer::part(menu-item-active) {
+    /* The nested SVG also requests the accent explicitly. Scope it to this row. */
+    --epdf-accent:var(--oc-icon);
+    --color-accent:var(--oc-icon);
+    background-color:var(--oc-selected);
+    color:var(--oc-text);
+  }
+  embedpdf-viewer::part(menu-item-active)::after {
+    content:""; width:4px; height:8px; flex:none; margin:0 5px 2px 3px;
+    border:solid currentColor; border-width:0 1.5px 1.5px 0;
+    transform:rotate(45deg);
+  }
+  embedpdf-viewer::part(menu-item):active { background-color:var(--oc-pressed) }
+  embedpdf-viewer::part(menu-item):focus-visible {
+    outline:2px solid var(--oc-focus);
+    outline-offset:-2px;
+  }
+  body { color-scheme:light dark; background:light-dark(#f5f5f5,#191919) }
+  #loading {
+    position:fixed; inset:0; z-index:100; display:grid; place-content:center;
+    gap:12px; background:inherit; text-align:center;
+    font:13px var(--oc-font,system-ui); color:var(--oc-muted,GrayText);
+  }
+  #loading-track {
+    width:min(168px,55vw); height:3px; overflow:hidden; border-radius:2px;
+    background:color-mix(in srgb,currentColor 20%,transparent);
+  }
+  #loading-track::before {
+    content:""; display:block; height:100%; border-radius:inherit;
+    background:currentColor; width:var(--received,35%);
+  }
+  #loading-track:not([aria-valuenow])::before { animation:loading 1.2s ease-in-out infinite alternate }
+  @keyframes loading { to { transform:translateX(185%) } }
+  @media (prefers-reduced-motion:reduce) {
+    #loading-track:not([aria-valuenow])::before { animation:none; margin:auto }
+  }
+</style>
+<body>
+<div id="loading">
+  <span id="loading-label">正在打开 PDF</span>
+  <div id="loading-track" role="progressbar" aria-labelledby="loading-label"></div>
+</div>
+<script>
+const boot = performance.now()
+const loading=document.getElementById('loading')
+const track=document.getElementById('loading-track')
+const label=document.getElementById('loading-label')
+// An offscreen Chromium surface can stop issuing animation frames while the
+// viewer still needs them to lay out its first page. Race only startup frames.
+const nativeFrame = window.requestAnimationFrame.bind(window)
+const nativeCancel = window.cancelAnimationFrame.bind(window)
+const deadlines = new Map()
+let fallbackFrames = 0
+window.requestAnimationFrame = fn => {
+  const run = time => {
+    if (!deadlines.has(id)) return
+    clearTimeout(deadlines.get(id))
+    deadlines.delete(id)
+    fn(time)
+  }
+  const id = nativeFrame(run)
+  deadlines.set(id,setTimeout(()=>{
+    nativeCancel(id)
+    fallbackFrames++
+    run(performance.now())
+  },80))
+  return id
+}
+window.cancelAnimationFrame = id => {
+  clearTimeout(deadlines.get(id))
+  deadlines.delete(id)
+  nativeCancel(id)
+}
+function normalFrames() {
+  window.requestAnimationFrame = nativeFrame
+  if (!deadlines.size) window.cancelAnimationFrame = nativeCancel
+}
+const pending = new Map()
+let retry
+function send(data) {
+  if (data.type==='page' && loading.isConnected) {
+    loading.remove()
+    normalFrames()
+  }
+  if (data.type==='page' || data.type==='phase') {
+    data.width=innerWidth
+    data.height=innerHeight
+    data.fallbackFrames=fallbackFrames
+    data.hidden=document.hidden
+  }
+  pending.set(data.type==='phase'?data.name:data.type,data)
+  flush()
+}
+function flush() {
+  clearTimeout(retry)
+  if (!window.opencode?.postMessage) {
+    retry = setTimeout(flush,100)
+    return
+  }
+  for (const data of pending.values()) window.opencode.postMessage(data)
+  pending.clear()
+}
+const fail = e => send({type:'error',reason:String(e?.message || e).slice(0,160)})
+const phase = name => send({type:'phase',name,ms:Math.round(performance.now()-boot)})
+window.addEventListener('error',()=>fail(Error('阅读器脚本运行失败')))
+window.addEventListener('unhandledrejection',()=>fail(Error('阅读器异步任务失败')))
+const decode = text => Uint8Array.fromBase64 ? Uint8Array.fromBase64(text) : Uint8Array.from(atob(text),c=>c.charCodeAt(0))
+async function unpack(text) {
+  return new Response(new Blob([decode(text)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+}
+async function loadViewer() {
+  const script = document.createElement('script')
+  const url = URL.createObjectURL(new Blob([await unpack('{{viewer}}')],{type:'text/javascript'}))
+  try {
+    await new Promise((resolve,reject)=>{
+      script.onload = resolve
+      script.onerror = ()=>reject(Error('EmbedPDF 加载失败'))
+      script.src = url
+      document.head.append(script)
+    })
+  } finally { URL.revokeObjectURL(url) }
+}
+const scripts = loadViewer()
+scripts.catch(fail)
+let wasm, bytes, theme, received = 0
+const chunks = []
+window.addEventListener('opencode:message',async ({detail:m})=>{
+  try {
+    if (m.type==='theme') {
+      const {controls,preference,tokens}=m.value
+      theme={preference,tokens}
+      const style=document.documentElement.style
+      style.setProperty('--oc-hover',tokens.hover)
+      style.setProperty('--oc-selected',controls.selected)
+      style.setProperty('--oc-pressed',controls.pressed)
+      style.setProperty('--oc-icon',controls.icon)
+      style.setProperty('--oc-text',tokens.text)
+      style.setProperty('--oc-focus',controls.focus)
+      style.setProperty('--oc-font',tokens.font || 'system-ui')
+      style.setProperty('--oc-muted',tokens['text-muted'])
+      document.documentElement.style.colorScheme=theme.preference
+      document.documentElement.style.setProperty('--paper-accent',theme.tokens.accent)
+      document.body.style.backgroundColor=theme.tokens.canvas
+      const viewer=document.querySelector('embedpdf-viewer')
+      if (viewer) viewer.theme=theme
+    } else if (m.type==='engine') {
+      if (m.index!==chunks.length) throw Error('PDFium 资源传输中断')
+      chunks.push(m.data)
+      if (chunks.length===m.count) {
+        wasm = unpack(chunks.join(''))
+        wasm.catch(fail)
+        chunks.length=0
+      }
+    } else if (m.type==='append') {
+      if (!wasm || m.offset!==received || m.size>33554432) throw Error('PDF 数据传输中断')
+      bytes ??= new Uint8Array(m.size)
+      const block=decode(m.data)
+      bytes.set(block,received)
+      received+=block.length
+      if (received!==bytes.length) {
+        const percent=Math.floor(received*100/bytes.length)
+        track.style.setProperty('--received',percent+'%')
+        track.setAttribute('aria-valuenow',String(percent))
+        return
+      }
+      track.removeAttribute('aria-valuenow')
+      track.style.removeProperty('--received')
+      label.textContent='正在显示 PDF'
+      phase('received')
+      const [,binary]=await Promise.all([scripts,wasm])
+      const data=bytes
+      bytes=wasm=null
+      phase('unpacked')
+      window.startViewer({data,binary,resume:m.resume,send,fail,boot,phase,theme})
+    }
+  } catch(e) { fail(e) }
+})
+phase('boot')
+</script>

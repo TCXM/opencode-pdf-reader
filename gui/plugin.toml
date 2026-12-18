@@ -1,0 +1,15 @@
+id = "opencode-pdf-reader"
+name = "PDF Reader"
+version = "0.5.5"
+contract = "1.22"
+description = "Read workspace PDFs and quote passages into the current draft."
+capabilities = ["embeds", "server-write"]
+
+[[stores]]
+name = "positions"
+
+[[stores]]
+name = "cacheIndex"
+
+[[stores]]
+name = "lastLoad"

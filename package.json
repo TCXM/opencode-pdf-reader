@@ -1,0 +1,35 @@
+{
+  "name": "opencode-pdf-reader",
+  "version": "0.5.5",
+  "private": true,
+  "description": "Read and quote workspace PDFs in OpenCode Desktop.",
+  "repository": "github:TCXM/opencode-pdf-reader",
+  "type": "module",
+  "exports": {
+    ".": "./server/index.js",
+    "./server": "./server/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "gui",
+    "server",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node build.js",
+    "release": "node build.js --release",
+    "prepack": "npm run build",
+    "test": "npm run build && tsc -p gui && node --test"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.4"
+  },
+  "devDependencies": {
+    "@embedpdf/engine": "3.8.0",
+    "@embedpdf/engine-runtime-wasm32": "3.8.0",
+    "@embedpdf/viewer": "3.8.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.61.1",
+    "typescript": "5.9.3"
+  }
+}
